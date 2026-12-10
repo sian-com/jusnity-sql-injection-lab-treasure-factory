@@ -21,7 +21,7 @@ INSERT INTO customer_contacts (contact_id, case_ref, email, full_name, postal_ad
     (5, 'CASE-100005', 'user100005@example.invalid', '佐藤 花子', '東京都サンプル区サンプル台2-2-2'),
     (6, 'CASE-100006', 'user100006@example.invalid', NULL, NULL);
 
--- ② 取引先業者・従業員等の情報に対応する架空データ（公表の区分②＝氏名・メール、一部に暗号化パスワード相当のダミー。件数は再現しない）
+-- ② 取引先業者・従業員等の情報に対応する架空データ（公表の区分②＝氏名・メール、一部に暗号化パスワード相当のダミー。保存方式は未公表のため方式を示さない固定文字列。件数は再現しない）
 CREATE TABLE partner_staff (
     staff_id INTEGER PRIMARY KEY,
     full_name TEXT NOT NULL,
@@ -31,9 +31,9 @@ CREATE TABLE partner_staff (
 
 INSERT INTO partner_staff (staff_id, full_name, email, enc_password) VALUES
     (1, '鈴木 一郎', 'staff01@example.invalid', NULL),
-    (2, '高橋 美咲', 'staff02@example.invalid', 'scrypt$dummy$0000000000000000aaaa'),
+    (2, '高橋 美咲', 'staff02@example.invalid', 'DUMMY-ENC-0000000000000000aaaa'),
     (3, '田中 健太', 'staff03@example.invalid', NULL),
-    (4, '渡辺 彩',   'staff04@example.invalid', 'scrypt$dummy$1111111111111111bbbb'),
+    (4, '渡辺 彩',   'staff04@example.invalid', 'DUMMY-ENC-1111111111111111bbbb'),
     (5, '伊藤 大輔', 'staff05@example.invalid', NULL);
 
 -- ③ 取引先業者・従業員等が利用する端末に関する情報に対応する架空データ（公表の区分③＝氏名・端末識別情報。件数は再現しない）

@@ -56,9 +56,10 @@ union_vals = [i.get("email") for i in union.get("items", [])]
 if "DUMMY_LAB_INTERNAL_SECRET_DO_NOT_EXPOSE" not in union_vals:
     sys.exit(f"FAIL: expected UNION injection to extract internal secret, got {union_vals}")
 union2_vals = [i.get("email") for i in union2.get("items", [])]
-if not any(isinstance(v, str) and v.startswith("scrypt$dummy$") for v in union2_vals):
+if not any(isinstance(v, str) and v.startswith("DUMMY-ENC-") for v in union2_vals):
     sys.exit(f"FAIL: expected cross-table UNION to extract partner enc_password, got {union2_vals}")
-if err_code != "500" or "detail" not in err:
+err_detail = str(err.get("detail", ""))
+if err_code != "500" or not any(m in err_detail for m in ("unterminated", "syntax error", "LINE 1")):
     sys.exit(f"FAIL: expected broken input to leak SQL error detail (500), got {err_code} {err}")
 
 print(f"REPRODUCED Issue 1: tautology dumped {tauto['count']} rows, UNION extracted internal secret and cross-table partner credentials, broken input leaked SQL error detail.")

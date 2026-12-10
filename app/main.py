@@ -1,62 +1,94 @@
+import logging
 import os
+import re
+from typing import Optional
 
 import psycopg
-from fastapi import FastAPI, Query
+from psycopg.rows import dict_row
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-app = FastAPI(title="Case Lookup Demo API (Vulnerable Lab)")
-
-DB_DSN = os.environ.get(
-    "DATABASE_URL",
-    "postgresql://app_rw:app_rw_demo_pass@db:5432/case_portal",
+logger = logging.getLogger("case_portal")
+app = FastAPI(
+    title="Case Lookup Demo API (Hardened Solution)",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
+
+DATABASE_URL = os.environ["DATABASE_URL"]
+
+# 案件参照コードは英数字とハイフンのみ・1〜32文字に限定する（構造要素を入力に混ぜさせない）
+CASE_REF_RE = re.compile(r"^[A-Za-z0-9-]{1,32}$")
+
+
+@app.exception_handler(psycopg.Error)
+async def handle_db_error(_request: Request, exc: psycopg.Error):
+    # DB エラーの詳細（SQL文・スキーマ情報）は外部に出さず、サーバー側ログにだけ残す
+    logger.error("database error: sqlstate=%s", getattr(exc, "sqlstate", "unknown"))
+    return JSONResponse(status_code=500, content={"detail": "internal_server_error"})
+
+
+def get_conn():
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+
+
+def fetch_cases(conn: psycopg.Connection, case_ref: str) -> list[dict]:
+    """案件参照コードで公開3項目のみを引く。値は必ずプレースホルダでバインドする。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT contact_id, case_ref, email FROM customer_contacts WHERE case_ref = %s",
+            (case_ref,),
+        )
+        rows = cur.fetchall()
+    return [{"contact_id": r["contact_id"], "case_ref": r["case_ref"], "email": r["email"]} for r in rows]
+
+
+def record_audit(
+    conn: psycopg.Connection,
+    endpoint_kind: str,
+    decision: str,
+    target_ref: str,
+    returned_count: int,
+) -> None:
+    # 監査ログには個人情報本文・入力ペイロードを入れない。参照は検証済みの安全な値のみ。
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO access_audit_logs (endpoint_kind, decision, target_ref, returned_count)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (endpoint_kind, decision, target_ref[:160], returned_count),
+        )
+    conn.commit()
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "mode": "vulnerable"}
+    return {"status": "ok", "mode": "hardened"}
 
 
 @app.get("/ready")
 def ready():
-    try:
-        with psycopg.connect(DB_DSN) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT count(*) FROM customer_contacts")
-                seeded = cur.fetchone()[0]
-        return {
-            "status": "ready",
-            "service": "jusnity-case-portal-lab",
-            "variant": "vulnerable-main",
-            "contacts_seeded": seeded,
-        }
-    except Exception:
-        return JSONResponse(status_code=503, content={"status": "not_ready"})
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) AS cnt FROM customer_contacts")
+        seeded = cur.fetchone()["cnt"]
+    return {
+        "status": "ready",
+        "service": "jusnity-case-portal-lab",
+        "variant": "hardened-solution",
+        "contacts_seeded": seeded,
+    }
 
 
 @app.get("/api/cases/lookup")
 def lookup_case(case_ref: str = Query(..., description="案件参照コード")):
-    """
-    教材用に創作した架空の照会 API（実在システムの機能・実装の推定ではない）。
-    アンチパターン：
-      1) 外部から受け取る入力値を文字列結合して SQL 文を組み立てている（SQLインジェクション）
-      2) 入力値の形式検証をしていない
-      3) DB エラーの詳細をレスポンスにそのまま返している
-    """
-    sql = (
-        "SELECT contact_id, case_ref, email "
-        f"FROM customer_contacts WHERE case_ref = '{case_ref}'"
-    )
-    try:
-        with psycopg.connect(DB_DSN) as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-                rows = cur.fetchall()
-        items = [{"contact_id": r[0], "case_ref": r[1], "email": r[2]} for r in rows]
-        return {"count": len(items), "items": items}
-    except Exception as exc:
-        # アンチパターン：エラーメッセージと SQL 文の手がかりを外部に返す
-        return JSONResponse(
-            status_code=500,
-            content={"error": "sql_error", "detail": str(exc)},
-        )
+    with get_conn() as conn:
+        # 入力形式の検証（不正な構造を含む入力はここで拒否し、監査にも残す）
+        if not CASE_REF_RE.fullmatch(case_ref):
+            record_audit(conn, "api_case_lookup", "blocked_invalid", "invalid", 0)
+            raise HTTPException(status_code=400, detail="invalid_case_ref")
+
+        items = fetch_cases(conn, case_ref)
+        record_audit(conn, "api_case_lookup", "allowed", case_ref, len(items))
+    return {"count": len(items), "items": items}
